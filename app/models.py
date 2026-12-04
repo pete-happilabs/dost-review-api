@@ -5,13 +5,18 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
+# The largest review the model below accepts, as the bounds app/main.py sizes that
+# route's body cap from (finding RV3-RISK-10).
+REVIEW_TEXT_MAX_CHARS = 5000
+MULTIMEDIA_MAX_BYTES = 100_000
+
 
 class DostReview(BaseModel):
     reviewId: UUID
     targetProfileId: UUID
     raterProfileId: UUID
     # C1: raterWeight removed — must come from internal trust service, not client
-    reviewText: str = Field(min_length=1, max_length=5000)
+    reviewText: str = Field(min_length=1, max_length=REVIEW_TEXT_MAX_CHARS)
     # M7: Cap multimedia list to 10 items
     multimedia: list[dict[str, Any]] | None = Field(default=None, max_length=10)
     createdAt: datetime
@@ -28,7 +33,7 @@ class DostReview(BaseModel):
     @field_validator("multimedia")
     @classmethod
     def multimedia_not_huge(cls, v: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
-        if v is not None and len(json.dumps(v)) > 100_000:
+        if v is not None and len(json.dumps(v)) > MULTIMEDIA_MAX_BYTES:
             raise ValueError("multimedia payload too large (max 100KB serialized)")
         return v
 

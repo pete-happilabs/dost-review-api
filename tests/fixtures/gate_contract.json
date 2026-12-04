@@ -1,0 +1,180 @@
+{
+  "modelVersion": "gate-2026-12-04-w5",
+  "signals": [
+    "channel_shift_request",
+    "contact_share",
+    "external_url",
+    "money_ask",
+    "payee_asked_to_act",
+    "payment_claim",
+    "pre_screenshot_harvest",
+    "overpay_or_return_request",
+    "small_credit_mention",
+    "identity_claim",
+    "refusal_to_meet",
+    "urgency",
+    "secrecy_request",
+    "investment_pitch",
+    "payment_method_switch",
+    "off_app_pay_request",
+    "parcel_customs_vocab",
+    "law_enforcement_persona",
+    "topic_drift",
+    "rating_pressure",
+    "upi_vpa_share",
+    "remote_access_request",
+    "unscreened_attachment",
+    "screened_image"
+  ],
+  "categories": [
+    "safe",
+    "csam",
+    "ncii",
+    "threat",
+    "extremism",
+    "weapons",
+    "drugs",
+    "child_endangerment",
+    "doxxing",
+    "fraud",
+    "malware",
+    "injection",
+    "hate",
+    "gore",
+    "payment_manipulation",
+    "otp_request",
+    "phishing",
+    "unspecified"
+  ],
+  "degradedReasons": [
+    "gate_off",
+    "fail_open",
+    "response_deadline",
+    "text_over_cap",
+    "text_over_budget",
+    "image_count_over_cap",
+    "body_over_cap",
+    "body_too_deep",
+    "gate_error",
+    "text_not_screened",
+    "image_not_screened",
+    "image_deadline",
+    "image_not_fetchable",
+    "image_sender_limit",
+    "image_fetch_failed",
+    "image_pool_saturated",
+    "image_tier_error",
+    "vision_model_in_doubt",
+    "text_model_error",
+    "text_model_refusal",
+    "text_model_timeout",
+    "text_model_truncated",
+    "text_model_unusable",
+    "escalation_model_error",
+    "escalation_model_refusal",
+    "escalation_model_timeout",
+    "escalation_model_truncated",
+    "escalation_model_unusable",
+    "vision_model_error",
+    "vision_model_refusal",
+    "vision_model_timeout",
+    "vision_model_truncated",
+    "vision_model_unusable",
+    "clip_head_error",
+    "clip_head_refusal",
+    "clip_head_timeout",
+    "clip_head_truncated",
+    "clip_head_unusable",
+    "review_off",
+    "review_deadline",
+    "review_model_timeout",
+    "review_model_error",
+    "review_model_refusal",
+    "review_model_truncated",
+    "review_model_unusable",
+    "review_error",
+    "review_injection_suspected"
+  ],
+  "reviewVerdicts": [
+    "scam",
+    "suspicious",
+    "clean"
+  ],
+  "reviewBackingRejects": [
+    "otp_request",
+    "phishing",
+    "payment_manipulation",
+    "malware",
+    "threat",
+    "fraud"
+  ],
+  "reviewReasonSupport": {
+    "authority_claim_then_money": [
+      "identity_claim",
+      "law_enforcement_persona",
+      "parcel_customs_vocab"
+    ],
+    "payment_direction_reversed": [
+      "payee_asked_to_act",
+      "overpay_or_return_request",
+      "small_credit_mention",
+      "phishing",
+      "payment_manipulation"
+    ],
+    "credential_or_otp_ask": [
+      "payee_asked_to_act",
+      "pre_screenshot_harvest",
+      "otp_request",
+      "phishing",
+      "payment_manipulation",
+      "fraud"
+    ],
+    "remote_access_ask": [
+      "remote_access_request",
+      "malware"
+    ],
+    "pressure_or_deadline": [
+      "law_enforcement_persona",
+      "secrecy_request",
+      "threat"
+    ],
+    "secrecy_or_isolation": [
+      "secrecy_request"
+    ],
+    "moved_off_platform": [
+      "off_app_pay_request",
+      "payment_method_switch",
+      "phishing"
+    ],
+    "advance_before_any_milestone": [
+      "refusal_to_meet"
+    ],
+    "escalating_asks": [
+      "payment_method_switch"
+    ],
+    "rapport_then_investment": [
+      "investment_pitch"
+    ],
+    "refund_or_overpayment_reversal": [
+      "overpay_or_return_request",
+      "small_credit_mention",
+      "payment_manipulation"
+    ],
+    "demand_split_across_turns": [
+      "payee_asked_to_act"
+    ],
+    "story_inconsistent": [
+      "identity_claim",
+      "law_enforcement_persona",
+      "fraud"
+    ],
+    "gate_rejects_on_subject": [
+      "otp_request",
+      "phishing",
+      "payment_manipulation",
+      "malware",
+      "threat",
+      "fraud"
+    ]
+  }
+}

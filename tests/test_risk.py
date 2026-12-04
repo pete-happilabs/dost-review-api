@@ -1,15 +1,15 @@
 """Risk service: id bridge, record mapping, and ingest -> engine -> tier."""
 import asyncio
 import logging
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 
 from app import batch_engine
 from app.config import settings
-from app.main import app
 from app.risk import ids, mapping, service, store
+from tests.risk_fakes import scored_row
 
 # ── ids + mapping (pure functions) ───────────────────────────────────────────
 
@@ -83,7 +83,17 @@ def test_mapping_constants_track_the_vendored_engine():
     # state it seeds is lost, and a new milestone name is silently ignored so
     # contact_share_pre_milestone / money_ask_no_milestone fire on legitimate deals.
     eng = service.load_engine_module()
-    assert mapping._STATE_SEEDING == set(eng._CONV_SIGNAL_STAGES)
+    consumed = getattr(eng, "CONSUMED_SIGNALS", None)
+    if consumed is None:
+        # An engine from before fraud layer wave 1: its stage tuple is the whole truth.
+        assert set(mapping._LEGACY_STAGE_SIGNALS) == set(eng._CONV_SIGNAL_STAGES)
+    else:
+        # A wave 1 engine publishes what it reads. Lowering the floor for a name it does
+        # not read would be pointless, and the seven original seeds must still be read.
+        assert set(mapping._LEGACY_STAGE_SIGNALS) <= set(consumed)
+        assert mapping._STATE_SEEDING <= set(consumed)
+    assert set(mapping._LEGACY_STAGE_SIGNALS) <= mapping._STATE_SEEDING
+    assert mapping._STATE_SEEDING <= set(mapping.GATE_SIGNALS_CONSUMED)
     assert mapping._MILESTONE_STAGES == set(eng._CONV_MILESTONES)
     assert set(mapping._MILESTONE_LADDER) <= mapping._MILESTONE_STAGES
 
@@ -145,8 +155,8 @@ def test_deal_stage_becomes_an_engine_milestone():
 
 def test_derived_tags_to_signals_attribute_counterparty():
     derived = [{"tag": "money_ask_no_milestone", "profileId": "hum.a.b.1", "ts": "2026-09-01T10:00:00Z"}]
-    sigs = mapping.derived_to_signals(derived, session_id="S1",
-                                      participants={"hum.a.b.1", "hum.c.d.2"})
+    sigs = mapping.derived_to_signals(derived, conversation_id="S1",
+                                      sender="hum.a.b.1", counterparty="hum.c.d.2")
     assert sigs == [{"tag": "money_ask_no_milestone", "conversationId": "S1",
                      "counterpartyId": "hum.c.d.2", "createdAt": "2026-09-01T10:00:00Z"}]
 
@@ -157,52 +167,36 @@ def test_derived_tags_can_be_filtered_to_one_profile():
     # call — profile_id makes it enforced instead of implied.
     derived = [{"tag": "money_ask_no_milestone", "profileId": "hum.a.b.1", "ts": "2026-09-01T10:00:00Z"},
                {"tag": "contact_share_pre_milestone", "profileId": "hum.c.d.2", "ts": "2026-09-01T10:01:00Z"}]
-    parts = {"hum.a.b.1", "hum.c.d.2"}
-    mine = mapping.derived_to_signals(derived, session_id="S1", participants=parts,
+    parts = {"sender": "hum.a.b.1", "counterparty": "hum.c.d.2"}
+    mine = mapping.derived_to_signals(derived, conversation_id="S1", **parts,
                                       profile_id="hum.a.b.1")
     assert mine == [{"tag": "money_ask_no_milestone", "conversationId": "S1",
                      "counterpartyId": "hum.c.d.2", "createdAt": "2026-09-01T10:00:00Z"}]
-    theirs = mapping.derived_to_signals(derived, session_id="S1", participants=parts,
+    theirs = mapping.derived_to_signals(derived, conversation_id="S1", **parts,
                                         profile_id="hum.c.d.2")
     assert [s["tag"] for s in theirs] == ["contact_share_pre_milestone"]
     assert theirs[0]["counterpartyId"] == "hum.a.b.1"
     # profile_id omitted keeps the old, unfiltered behaviour.
-    assert len(mapping.derived_to_signals(derived, session_id="S1", participants=parts)) == 2
+    assert len(mapping.derived_to_signals(derived, conversation_id="S1", **parts)) == 2
 
 
 # ── ingest -> engine -> tier, against a fake store ───────────────────────────
 
 
-class FakeStore(store.RiskStore):
-    def __init__(self):
-        self.conv, self.prof, self.events, self.outcomes, self.queue = {}, {}, [], [], []
-    async def get_conversation_state(self, sid): return self.conv.get(sid)
-    async def put_conversation_state(self, sid, state): self.conv[sid] = state
-    async def get_profile(self, pid): return self.prof.get(pid)
-    async def put_profile(self, pid, **row): self.prof[pid] = row
-    async def insert_signal_event(self, rec): self.events.append(rec); return True
-    async def insert_outcome(self, **row): self.outcomes.append(row)
-    async def enqueue_review(self, **row): self.queue.append(row)
-    async def participants_of(self, sid, fallback): return fallback
-
-
-@pytest.fixture
-def fake_store(monkeypatch):
-    fs = FakeStore()
-    monkeypatch.setattr(service, "get_store", lambda: fs)
-    return fs
-
-
-@pytest.fixture
-async def client():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t",
-                           headers={"x-access-key": "test"}) as c:
-        yield c
+# The fake store (tests/risk_fakes.py) and the `fake_store` / `client` fixtures
+# (tests/conftest.py) are shared with test_risk_wave1.py.
 
 
 def _rec(i, sender="hum.a.b.1", receiver="hum.c.d.2", signals=(), verdict="accept", category="safe"):
+    # Production-shaped ids: dstProfileId is the AI agent on every gated message, and the
+    # human on the other side is only in counterpartyProfileId. The fixture used to put the
+    # human in dstProfileId, which is how the agent-as-counterparty bug passed every test.
+    # No recordId / conversationKey: these tests cover a sender that predates the contract
+    # (dedupe on (sessionId, eventId), state keyed by sessionId). test_risk_wave1.py covers
+    # the contract's own shape.
     return {"modelVersion": "g", "ts": f"2026-09-01T10:{i:02d}:00.000Z", "eventId": f"E{i}",
-            "sessionId": "S1", "srcProfileId": sender, "dstProfileId": receiver,
+            "sessionId": "S1", "srcProfileId": sender, "dstProfileId": "agent.dpa.dost",
+            "counterpartyProfileId": receiver,
             "verdict": verdict, "category": category, "tier": None,
             "context": {"turnIndex": i, "dealStage": "none", "senderTier": "none",
                         "counterpartyTenureDays": None, "isFirstContact": i == 1},
@@ -296,8 +290,13 @@ async def test_ingest_folds_only_the_senders_own_tags(client, fake_store, monkey
     path) must not fold the counterparty's fraud tags into the sender's profile."""
     real = service.load_engine_module()
 
+    folded = {}
+
     class Stub:
-        process_signals = staticmethod(real.process_signals)
+        @staticmethod
+        def process_signals(data):
+            folded[data["profileId"]] = data["signals"]
+            return real.process_signals(data)
 
         @staticmethod
         def process_conversation(data):
@@ -311,28 +310,46 @@ async def test_ingest_folds_only_the_senders_own_tags(client, fake_store, monkey
     r = await client.post("/api/v1/signals", json=_rec(1, signals=("money_ask",)))
     assert r.status_code == 202, r.text
     assert _tags(fake_store) == {"money_ask_no_milestone"}
-    assert "hum.c.d.2" not in fake_store.prof
+    # The other person's tag goes to the other person's account (a replay of a late record
+    # legitimately derives tags for both sides) - with the SENDER as its counterparty -
+    # and never into the sender's.
+    assert _tags(fake_store, "hum.c.d.2") == {"contact_share_pre_milestone"}
+    assert [(s["tag"], s["counterpartyId"]) for s in folded["hum.c.d.2"]] == [
+        ("contact_share_pre_milestone", "hum.a.b.1")]
+    assert [(s["tag"], s["counterpartyId"]) for s in folded["hum.a.b.1"]] == [
+        ("money_ask_no_milestone", "hum.c.d.2")]
+    # The answer is about the sender: the other account's tag is not reported as theirs.
+    assert r.json()["derivedTags"] == ["money_ask_no_milestone"]
 
 
 async def test_duplicate_event_is_idempotent(client, fake_store):
     rec = _rec(1, signals=("money_ask",))
-    await client.post("/api/v1/signals", json=rec)
-    fake_store.insert_signal_event = lambda r: _false()          # second insert reports duplicate
+    first = await client.post("/api/v1/signals", json=rec)
     r = await client.post("/api/v1/signals", json=rec)
     assert r.status_code == 200 and r.json()["duplicate"] is True
-
-
-async def _false(): return False
+    # Folded once, and the duplicate answers with what the first delivery answered: the
+    # tier in the body is what refreshes dost-talk's cache, on a retry as much as on a 202.
+    assert len(fake_store.events) == 1
+    assert fake_store.prof["hum.a.b.1"]["state"]["fraudTagStates"][
+        "money_ask_no_milestone"]["count"] == 1
+    assert {k: v for k, v in r.json().items() if k != "duplicate"} == \
+        {k: v for k, v in first.json().items() if k != "duplicate"}
+    assert r.json()["derivedTags"] == ["money_ask_no_milestone"]
 
 
 async def test_tier_read(client, fake_store):
-    fake_store.prof["hum.x.y.9"] = {"state": {}, "risk_score": 71.0, "risk_tier": "high",
-                                    "repeated_across": [], "account_id": None}
+    row = scored_row(service.load_engine_module(), "hum.x.y.9")
+    assert row["risk_tier"] == "high"
+    fake_store.prof["hum.x.y.9"] = row
     r = await client.get("/api/v1/risk/profile/hum.x.y.9")
-    assert r.status_code == 200 and r.json() == {"profileId": "hum.x.y.9", "riskTier": "high",
-                                                 "riskScore": 71.0, "repeatedAcross": []}
+    assert r.status_code == 200 and r.json() == {
+        "profileId": "hum.x.y.9", "riskTier": "high", "riskScore": row["risk_score"],
+        "repeatedAcross": [], "linkedAccounts": 0, "linkedFlagged": False}
     r = await client.get("/api/v1/risk/profile/hum.unknown")
-    assert r.status_code == 200 and r.json()["riskTier"] == "none"
+    assert r.status_code == 200 and r.json() == {
+        "profileId": "hum.unknown", "riskTier": "none", "riskScore": 0.0,
+        "repeatedAcross": [], "linkedAccounts": 0, "linkedFlagged": False}
+    assert "hum.unknown" not in fake_store.prof       # a read creates no row
 
 
 async def test_outcome_report_folds_and_queues_above_threshold(client, fake_store):
@@ -404,7 +421,10 @@ async def test_ingest_end_to_end_through_postgres(client, pool):
         r = await client.post("/api/v1/signals", json=_rec(i, signals=sigs))
         assert r.status_code == 202, r.text
     r = await client.post("/api/v1/signals", json=_rec(2, signals=("money_ask",)))
-    assert r.status_code == 200 and r.json() == {"duplicate": True}
+    assert r.status_code == 200 and r.json()["duplicate"] is True
+    # ">=": a wave 1 engine also derives authority_with_money from the same two messages.
+    assert set(r.json()["derivedTags"]) >= {"money_ask_no_milestone", "identity_then_money"}
+    assert r.json()["riskTier"] in ("none", "elevated")
     r = await client.get("/api/v1/risk/profile/hum.a.b.1")
     assert r.status_code == 200 and r.json()["riskTier"] in ("none", "elevated")
     assert await pool.fetchval("SELECT count(*) FROM signal_event WHERE session_id='S1'") == 2
@@ -570,18 +590,24 @@ async def test_unknown_tenure_is_not_sent_to_the_engine_as_zero(client, fake_sto
             return real.process_signals(data)
 
     monkeypatch.setattr(service, "load_engine_module", lambda: Spy)
-    r = await client.post("/api/v1/signals", json=_rec(1, signals=("money_ask",)))
+    # The record is dated a minute ago on the REAL clock. The fixture default (a fixed day
+    # in September) made the live-clock half of this test a time bomb: with a 7-day
+    # half-life both live scores decay to 0.0 within weeks and "zeroed < unknown" fails.
+    sent = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=1)
+    rec = _rec(1, signals=("money_ask",))
+    rec["ts"] = sent.isoformat().replace("+00:00", "Z")
+    r = await client.post("/api/v1/signals", json=rec)
     assert r.status_code == 202, r.text
 
     payload = seen["payload"]
     assert payload.get("tenureDays") is None, payload      # absent, or None — never 0
     assert payload["signals"] == [{"tag": "money_ask_no_milestone", "conversationId": "S1",
                                    "counterpartyId": "hum.c.d.2",
-                                   "createdAt": "2026-09-01T10:01:00.000Z"}]
+                                   "createdAt": rec["ts"]}]
 
     # Pinned against the vendored engine, with `now` fixed so the pin does not drift with
     # the clock: one money_ask_no_milestone is worth 22.1 at unknown tenure and 11.7 at 0.
-    pinned = {**payload, "now": "2026-09-01T10:05:00Z"}
+    pinned = {**payload, "now": (sent + timedelta(minutes=4)).isoformat()}
     unknown, _ = real.process_signals(dict(pinned))
     zeroed, _ = real.process_signals({**pinned, "tenureDays": 0})
     assert (unknown["riskScore"], zeroed["riskScore"]) == (22.1, 11.7)

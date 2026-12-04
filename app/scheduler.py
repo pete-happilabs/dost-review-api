@@ -8,6 +8,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from app.batch_runner import execute_batch
 from app.config import settings
+from app.risk import service as risk_service
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +25,12 @@ async def _scheduled_batch() -> None:
         logger.info("Scheduled batch %s finished with status %s", batch_id, status)
 
 
+async def _scheduled_risk_maintenance() -> None:
+    # The retention purge and the decay sweep (contract W2 section 2). Each logs and
+    # counts its own outcome; neither can raise out of here.
+    await risk_service.maintenance()
+
+
 def start_scheduler() -> None:
     scheduler.add_job(
         _scheduled_batch,
@@ -32,6 +39,16 @@ def start_scheduler() -> None:
         replace_existing=True,
         misfire_grace_time=300,  # M8: 5 min grace for missed fires after deploy
         coalesce=True,  # M8: Coalesce missed fires into one run
+    )
+    scheduler.add_job(
+        _scheduled_risk_maintenance,
+        CronTrigger.from_crontab(settings.risk_purge_cron),
+        id="risk_maintenance",
+        replace_existing=True,
+        # A purge missed by a deploy is run late, not skipped for a day: retention is a
+        # promise about how long data is kept.
+        misfire_grace_time=3600,
+        coalesce=True,
     )
     scheduler.start()
 
